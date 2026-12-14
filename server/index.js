@@ -45,7 +45,9 @@ async function makeToken({ identity, name, host }) {
     roomJoin: true,
     roomAdmin: !!host,
     canSubscribe: true,
-    canPublish: !!host,
+    canPublish: true,
+    // Deelnemers mogen alleen hun camera aanzetten; microfoon pas als ze het woord krijgen
+    canPublishSources: host ? undefined : [TrackSource.CAMERA],
     canPublishData: true,
   });
   return at.toJwt();
@@ -114,8 +116,10 @@ app.post('/api/host/floor', requireHost, async (req, res) => {
     await rooms.updateParticipant(cfg.room, identity, undefined, {
       canSubscribe: true,
       canPublishData: true,
-      canPublish: allow,
-      canPublishSources: allow ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO] : [],
+      canPublish: true,
+      canPublishSources: allow
+        ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
+        : [TrackSource.CAMERA],
     });
     res.json({ ok: true });
   } catch (e) {

@@ -15,10 +15,17 @@ import {
   useParticipants,
   useRoomContext,
   useLocalParticipantPermissions,
+  useConnectionState,
 } from '@livekit/components-react';
 import { Track } from 'livekit-client';
 import { api } from './api.js';
 import { useWebinarData } from './useWebinarData.js';
+import BackgroundMenu from './BackgroundMenu.jsx';
+
+// Iemand "heeft het woord" als hij zijn microfoon mag gebruiken (2 = microfoon)
+const MIC = 2;
+export const isSpeaker = (p) =>
+  p.identity === 'host' || !!p.permissions?.canPublishSources?.includes(MIC);
 
 export default function Room({ token, livekitUrl, isHost, hostKey, brand, onLeave }) {
   return (
@@ -44,7 +51,17 @@ function Inner({ isHost, hostKey, brand }) {
   const data = useWebinarData(room, isHost);
   const participants = useParticipants();
   const perms = useLocalParticipantPermissions();
-  const canSpeak = isHost || !!perms?.canPublish;
+  const canSpeak = isHost || !!perms?.canPublishSources?.includes(MIC);
+
+  // Camerabeeld van een deelnemer is alleen zichtbaar voor de host,
+  // tenzij de deelnemer het woord heeft: dan ziet iedereen hem.
+  const connState = useConnectionState();
+  useEffect(() => {
+    if (isHost || connState !== 'connected') return;
+    const lp = room.localParticipant;
+    if (canSpeak) lp.setTrackSubscriptionPermissions(true);
+    else lp.setTrackSubscriptionPermissions(false, [{ participantIdentity: 'host', allowAll: true }]);
+  }, [room, isHost, canSpeak, connState]);
   const [tab, setTab] = useState('chat');
   const [waitingCount, setWaitingCount] = useState(0);
 
@@ -78,7 +95,7 @@ function Inner({ isHost, hostKey, brand }) {
       </header>
 
       <main className="stage">
-        <Stage />
+        <Stage isHost={isHost} />
       </main>
 
       <aside className="side">
@@ -111,22 +128,21 @@ function Inner({ isHost, hostKey, brand }) {
 
       <footer className="controls">
         {canSpeak && (
-          <>
-            <div className="lk-button-group">
-              <TrackToggle source={Track.Source.Microphone}>Microfoon</TrackToggle>
-              <div className="lk-button-group-menu">
-                <MediaDeviceMenu kind="audioinput" title="Kies je microfoon" />
-              </div>
+          <div className="lk-button-group">
+            <TrackToggle source={Track.Source.Microphone}>Microfoon</TrackToggle>
+            <div className="lk-button-group-menu">
+              <MediaDeviceMenu kind="audioinput" title="Kies je microfoon" />
             </div>
-            <div className="lk-button-group">
-              <TrackToggle source={Track.Source.Camera}>Camera</TrackToggle>
-              <div className="lk-button-group-menu">
-                <MediaDeviceMenu kind="videoinput" title="Kies je camera" />
-              </div>
-            </div>
-            <TrackToggle source={Track.Source.ScreenShare}>Scherm delen</TrackToggle>
-          </>
+          </div>
         )}
+        <div className="lk-button-group">
+          <TrackToggle source={Track.Source.Camera}>Camera</TrackToggle>
+          <div className="lk-button-group-menu">
+            <MediaDeviceMenu kind="videoinput" title="Kies je camera" />
+          </div>
+        </div>
+        <BackgroundMenu />
+        {canSpeak && <TrackToggle source={Track.Source.ScreenShare}>Scherm delen</TrackToggle>}
         {!isHost && !canSpeak && (
           <button className={data.myHandUp ? 'hand up' : 'hand'} onClick={() => data.setHand(!data.myHandUp)}>
             {data.myHandUp ? '✋ Hand laten zakken' : '✋ Hand opsteken'}
@@ -141,14 +157,16 @@ function Inner({ isHost, hostKey, brand }) {
 }
 
 // ---------- beeld ----------
-function Stage() {
-  const tracks = useTracks(
+function Stage({ isHost }) {
+  const all = useTracks(
     [
       { source: Track.Source.Camera, withPlaceholder: false },
       { source: Track.Source.ScreenShare, withPlaceholder: false },
     ],
     { onlySubscribed: false },
   );
+  // Host ziet iedereen; deelnemers zien de host, sprekers en zichzelf
+  const tracks = isHost ? all : all.filter((t) => isSpeaker(t.participant) || t.participant.isLocal);
   const screen = tracks.find((t) => t.source === Track.Source.ScreenShare);
   const cams = tracks.filter((t) => t.source === Track.Source.Camera);
 
@@ -332,7 +350,7 @@ function PeoplePanel({ data, participants, callHost }) {
       {error && <p className="error">{error}</p>}
       {ordered.length === 0 && <p className="muted">Nog niemand binnen.</p>}
       {ordered.map((p) => {
-        const speaking = !!p.permissions?.canPublish;
+        const speaking = isSpeaker(p);
         return (
           <div key={p.identity} className="person">
             <span>
