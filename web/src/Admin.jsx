@@ -112,6 +112,9 @@ function Dashboard({ brand, hostKey, onLogout }) {
                 <h3>{w.title}</h3>
                 <span>{euro(w.price_cents)} · {w.registered} aangemeld{w.capacity ? ` van ${w.capacity}` : ''}</span>
               </div>
+              <div className="muted small">
+                Aanmeldlink: <a href={`/aanmelden/${w.id}`} target="_blank" rel="noreferrer">{`${origin}/aanmelden/${w.id}`}</a>
+              </div>
               <div className="actions">
                 <button onClick={() => setOpen(open === w.id ? null : w.id)}>{open === w.id ? 'Sluiten' : 'Aanmeldingen & aanwezigheid'}</button>
                 <button className="link" onClick={() => setEditing(w)}>bewerken</button>
