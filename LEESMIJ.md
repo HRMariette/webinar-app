@@ -22,6 +22,9 @@ Een eigen "Zoom" voor webinars, zonder abonnement. Gebouwd op LiveKit (open sour
 ## Adressen
 - Deelnemers: `https://webinar.jouwsite.nl`
 - Jij (host): `https://webinar.jouwsite.nl/host`
+- Beheer (webinars plannen, aanmeldingen, aanwezigheid, bedankmail): `/beheer`
+- Agenda voor bezoekers: `/agenda`, aanmelden: `/aanmelden/<nummer>`
+- Persoonlijke pagina van een deelnemer (link uit de mail): `/mijn/<code>`
 
 ## Op een server zetten (Hetzner)
 1. Maak een server aan: Ubuntu, type CX22 (of groter bij veel deelnemers).
@@ -49,6 +52,17 @@ cd web && npm i && npm run dev     # of: npm run build (dan via http://localhost
 ```
 Host-wachtwoord lokaal: `welkom`.
 
-## Nog te bouwen (volgende stappen)
-Whiteboard, registratiepagina, bevestigings- en herinneringsmails (Brevo),
+## Ook in de app
+- **Whiteboard**: host/co-host zet het aan; sprekers kunnen meetekenen
+- **Agenda + aanmelden** met maximaal aantal plekken
+- **Mails** (Brevo): bevestiging, herinnering 24 uur en 1 uur van tevoren, bedankmail met opname en handouts
+- **Betaalde tickets** via Mollie (iDEAL e.d.)
+- **Aanwezigheid**: wie er was, hoe lang, wie niet kwam; download als CSV
+- **Terugkijken**: link naar YouTube/Vimeo-opname verschijnt na afloop op de persoonlijke pagina
+
+Mails en betalen gaan aan zodra `BREVO_API_KEY`/`MAIL_FROM` en `MOLLIE_API_KEY` in `.env` staan.
+Gegevens staan in de map `data/` op de server (zit ook in de snapshot).
+
+## Oud lijstje
+ bevestigings- en herinneringsmails (Brevo),
 betaalde tickets (Mollie/iDEAL), agenda, opname/terugkijken, bedankmail met opname, aanwezigheidsoverzicht.

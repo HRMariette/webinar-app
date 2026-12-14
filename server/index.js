@@ -5,6 +5,7 @@ import crypto from 'node:crypto';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { AccessToken, RoomServiceClient, TrackSource } from 'livekit-server-sdk';
+import { setupAgenda } from './agenda.js';
 
 const env = (k, d) => process.env[k] ?? d;
 const cfg = {
@@ -67,6 +68,8 @@ const requireMainHost = (req, res, next) =>
 
 app.get('/api/config', (_req, res) => res.json({ brand: cfg.brand, livekitUrl: cfg.livekitUrl }));
 
+const agenda = setupAgenda(app, { cfg, requireHost, requireMainHost });
+
 // ---- host ----
 app.post('/api/host/login', async (req, res) => {
   const pw = String(req.body?.password ?? '');
@@ -82,7 +85,7 @@ app.post('/api/host/login', async (req, res) => {
 app.get('/api/host/waiting', requireHost, (_req, res) => {
   res.json({
     waitingRoomOn,
-    waiting: [...guests.values()].filter((g) => g.status === 'waiting').map(({ id, name, at }) => ({ id, name, at })),
+    waiting: [...guests.values()].filter((g) => g.status === 'waiting').map(({ id, name, at, regId }) => ({ id, name, at, registered: !!regId })),
   });
 });
 
@@ -222,7 +225,15 @@ app.post('/api/join', (req, res) => {
   if (!name) return res.status(400).json({ error: 'Vul je naam in' });
   if (guests.size > 2000) return res.status(429).json({ error: 'Het webinar is vol' });
   const id = 'g-' + crypto.randomBytes(8).toString('hex');
-  guests.set(id, { id, name, status: waitingRoomOn ? 'waiting' : 'admitted', at: Date.now() });
+  const reg = agenda.findReg(req.body?.token);
+  guests.set(id, {
+    id,
+    name,
+    status: waitingRoomOn ? 'waiting' : 'admitted',
+    at: Date.now(),
+    regId: reg?.id,
+    regWebinarId: reg?.webinar_id,
+  });
   res.json({ id });
 });
 
@@ -232,6 +243,7 @@ app.get('/api/join/:id', async (req, res) => {
   const g = guests.get(req.params.id);
   if (!g) return res.status(404).json({ status: 'unknown' });
   if (g.status !== 'admitted') return res.json({ status: g.status });
+  try { agenda.trackPresence(g); } catch (e) { console.error('Aanwezigheid', e.message); }
 
   const room = currentRoomOf(g.id);
   const isCo = cohosts.has(g.id);

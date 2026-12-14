@@ -22,6 +22,7 @@ import { HOST, useWebinarData } from './useWebinarData.js';
 import { PollsPanel } from './Polls.jsx';
 import { BreakoutPanel } from './Breakout.jsx';
 import Recorder from './Recorder.jsx';
+import Whiteboard from './Whiteboard.jsx';
 import BackgroundMenu from './BackgroundMenu.jsx';
 
 // Iemand "heeft het woord" als hij zijn microfoon mag gebruiken (2 = microfoon)
@@ -121,12 +122,27 @@ function Inner({ role, hostKey, brand, breakout, onVisit, onLeave }) {
         {roleBadge && <span className="badge">{roleBadge}</span>}
         {!roleBadge && canSpeak && !inBreakout && <span className="badge live">Je hebt het woord</span>}
         {data.recording && !inBreakout && <span className="badge rec">● Opname loopt</span>}
+        {isHost && <a className="topbar-link" href="/beheer" target="_blank" rel="noreferrer">Beheer ↗</a>}
       </header>
 
       {inBreakout && <BreakoutBanner breakout={breakout} onBack={breakout.visiting ? () => onVisit(null) : null} />}
 
       <main className="stage">
-        <Stage isMod={isMod || role === 'host'} breakout={inBreakout} />
+        <Stage
+          isMod={isMod || role === 'host'}
+          breakout={inBreakout}
+          whiteboard={
+            data.wbOn && !inBreakout ? (
+              <Whiteboard
+                strokes={data.strokes}
+                canDraw={isMod || canSpeak}
+                isMod={isMod}
+                onDraw={data.draw}
+                onClear={data.host.clearWhiteboard}
+              />
+            ) : null
+          }
+        />
       </main>
 
       <aside className="side">
@@ -189,6 +205,11 @@ function Inner({ role, hostKey, brand, breakout, onVisit, onLeave }) {
             {data.myHandUp ? '✋ Hand laten zakken' : '✋ Hand opsteken'}
           </button>
         )}
+        {isMod && (
+          <button className={'lk-button' + (data.wbOn ? ' on' : '')} onClick={() => data.host.setWhiteboard(!data.wbOn)}>
+            ✏️ {data.wbOn ? 'Whiteboard sluiten' : 'Whiteboard'}
+          </button>
+        )}
         {isHost && <Recorder onChange={data.host.setRecording} />}
         <MediaDeviceMenu kind="audiooutput" title="Kies je luidspreker of koptelefoon">🔊 Geluid via</MediaDeviceMenu>
         <StartAudio label="Klik om geluid aan te zetten" />
@@ -216,7 +237,7 @@ function BreakoutBanner({ breakout, onBack }) {
 }
 
 // ---------- beeld ----------
-function Stage({ isMod, breakout }) {
+function Stage({ isMod, breakout, whiteboard }) {
   const all = useTracks(
     [
       // In een groepje zie je iedereen, ook zonder camera
@@ -230,6 +251,18 @@ function Stage({ isMod, breakout }) {
   const screen = tracks.find((t) => t.source === Track.Source.ScreenShare);
   const cams = tracks.filter((t) => t.source === Track.Source.Camera);
 
+  if (whiteboard) {
+    return (
+      <div className="focus">
+        {whiteboard}
+        {cams.length > 0 && (
+          <CarouselLayout tracks={cams} orientation="horizontal">
+            <ParticipantTile />
+          </CarouselLayout>
+        )}
+      </div>
+    );
+  }
   if (!tracks.length) {
     return <div className="empty-stage">Het webinar begint zo…</div>;
   }
@@ -492,7 +525,7 @@ function WaitingPanel({ hostKey, callHost, onCount }) {
       )}
       {info.waiting.map((g) => (
         <div key={g.id} className="person">
-          <span>{g.name}</span>
+          <span>{g.name}{g.registered && <span className="badge live small">aangemeld</span>}</span>
           <span className="actions">
             <button onClick={() => act('/api/host/admit', { id: g.id })}>Toelaten</button>
             <button className="link danger" onClick={() => act('/api/host/deny', { id: g.id })}>weigeren</button>

@@ -25,6 +25,14 @@ services:
       BRAND_NAME: ${BRAND_NAME}
       BRAND_COLOR: ${BRAND_COLOR}
       BRAND_LOGO: ${BRAND_LOGO}
+      PUBLIC_URL: https://${DOMAIN}
+      DATA_DIR: /app/data
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      MAIL_FROM: ${MAIL_FROM:-}
+      MAIL_FROM_NAME: ${MAIL_FROM_NAME:-}
+      MOLLIE_API_KEY: ${MOLLIE_API_KEY:-}
+    volumes:
+      - ./data:/app/data
 
   caddy:
     image: caddy:2

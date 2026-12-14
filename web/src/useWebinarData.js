@@ -28,7 +28,10 @@ const newStore = () => ({
   polls: [],
   pollVotes: {},
   recording: false,
+  wbOn: false,
+  strokes: [],
 });
+const MIC = 2;
 
 export function useWebinarData(room, role, { breakout = false } = {}) {
   const isHost = role === 'host' && !breakout;
@@ -41,6 +44,8 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
   const [polls, setPolls] = useState([]);
   const [recording, setRecording] = useState(false);
   const [myVotes, setMyVotes] = useState({});
+  const [wbOn, setWbOn] = useState(false);
+  const [strokes, setStrokes] = useState(() => (isHost && hostStore ? [...hostStore.strokes] : []));
   const [unread, setUnread] = useState(0);
   const gotState = useRef(false);
 
@@ -75,6 +80,7 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
       cohosts: s.cohosts,
       polls: s.polls,
       recording: s.recording,
+      wbOn: s.wbOn,
     };
   };
 
@@ -87,6 +93,8 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
     setCohosts([...s.cohosts]);
     setPolls(s.polls.map((p) => ({ ...p })));
     setRecording(s.recording);
+    setWbOn(s.wbOn);
+    setStrokes([...s.strokes]);
   }, []);
 
   const broadcastState = useCallback(() => {
@@ -100,6 +108,10 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
       send(publicState(), identity);
       const cs = st.current.cohosts;
       send({ t: 'history', chat: st.current.chat.filter((m) => visibleTo(m, identity, cs)) }, identity);
+      // Whiteboard in porties sturen (berichten mogen niet te groot zijn)
+      const all = st.current.strokes;
+      send({ t: 'wb-reset' }, identity);
+      for (let i = 0; i < all.length; i += 10) send({ t: 'wb-add', strokes: all.slice(i, i + 10) }, identity);
       // eslint-disable-next-line react-hooks/exhaustive-deps
     },
     [send],
@@ -163,13 +175,42 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
         case 'recording':
           s.recording = !!a.on;
           break;
+        case 'whiteboard':
+          s.wbOn = !!a.on;
+          break;
+        case 'wbClear':
+          s.strokes = [];
+          send({ t: 'wb-reset' });
+          break;
         default:
           return;
       }
       broadcastState();
       if (action === 'setCohost' && a.allow) syncTo(a.identity);
     },
-    [broadcastState, syncTo],
+    [broadcastState, syncTo, send],
+  );
+
+  // Een lijn op het whiteboard: controleren, bewaren en doorsturen
+  const addStroke = useCallback(
+    (stroke, from) => {
+      const pts = Array.isArray(stroke?.points) ? stroke.points.slice(0, 400) : [];
+      if (pts.length < 1) return;
+      const clean = {
+        id: cut(stroke.id, 40) || uid(),
+        from,
+        color: /^#[0-9a-f]{6}$/i.test(stroke.color) ? stroke.color : '#111111',
+        width: Math.max(1, Math.min(40, Number(stroke.width) || 3)),
+        points: pts.map((p) => [Math.round(Number(p[0]) * 1000) / 1000, Math.round(Number(p[1]) * 1000) / 1000]),
+      };
+      const s = st.current;
+      if (s.strokes.some((x) => x.id === clean.id)) return;
+      s.strokes.push(clean);
+      if (s.strokes.length > 3000) s.strokes.shift();
+      setStrokes([...s.strokes]);
+      send({ t: 'wb-add', strokes: [clean] });
+    },
+    [send],
   );
 
   // ---------- berichten ontvangen ----------
@@ -250,6 +291,12 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
           case 'cmd':
             if (isCo && msg.action !== 'setCohost' && msg.action !== 'recording') exec(msg.action, msg);
             break;
+          case 'wb-draw': {
+            // Tekenen mag: co-hosts en wie het woord heeft
+            const canDraw = isCo || room.remoteParticipants.get(from)?.permissions?.canPublishSources?.includes(MIC);
+            if (s.wbOn && canDraw) addStroke(msg.stroke, from);
+            break;
+          }
         }
         return;
       }
@@ -265,6 +312,16 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
           setCohosts(msg.cohosts || []);
           setPolls(msg.polls || []);
           setRecording(!!msg.recording);
+          setWbOn(!!msg.wbOn);
+          break;
+        case 'wb-reset':
+          setStrokes([]);
+          break;
+        case 'wb-add':
+          setStrokes((prev) => {
+            const ids = new Set(prev.map((x) => x.id));
+            return [...prev, ...(msg.strokes || []).filter((x) => !ids.has(x.id))];
+          });
           break;
         case 'history':
           setChat((prev) => mergeChat(prev, msg.chat || []));
@@ -310,7 +367,7 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
       room.off(RoomEvent.ParticipantConnected, onJoin);
       room.off(RoomEvent.ParticipantDisconnected, onLeave);
     };
-  }, [room, isHost, breakout, me, send, syncTo, commit, broadcastState, deliver, exec]);
+  }, [room, isHost, breakout, me, send, syncTo, commit, broadcastState, deliver, exec, addStroke]);
 
   // ---------- acties ----------
   const amCohost = !isHost && cohosts.includes(me.identity);
@@ -364,10 +421,23 @@ export function useWebinarData(room, role, { breakout = false } = {}) {
     pollShare: (pid) => mod('pollShare', { pid }),
     pollDelete: (pid) => mod('pollDelete', { pid }),
     setRecording: (on) => mod('recording', { on }),
+    setWhiteboard: (on) => mod('whiteboard', { on }),
+    clearWhiteboard: () => mod('wbClear'),
   };
 
+  // Zelf tekenen: meteen tonen, en naar de host sturen
+  const draw = useCallback(
+    (stroke) => {
+      const s2 = { ...stroke, id: uid(), from: me.identity };
+      if (isHost) return addStroke(s2, HOST);
+      setStrokes((prev) => [...prev, s2]);
+      send({ t: 'wb-draw', stroke: s2 }, HOST);
+    },
+    [isHost, addStroke, send, me],
+  );
+
   return {
-    chatMode, chat, questions, hands, cohosts, polls, recording, myVotes, unread,
+    chatMode, chat, questions, hands, cohosts, polls, recording, myVotes, unread, wbOn, strokes, draw,
     isMod, amCohost,
     clearUnread: () => setUnread(0),
     sendChat, ask, vote, setHand, pollVote, host,

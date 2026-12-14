@@ -1,8 +1,12 @@
 import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import Room from './Room.jsx';
+import { Shell } from './Shell.jsx';
+import { AgendaPage, RegisterPage, MyPage } from './Pages.jsx';
+import AdminPage from './Admin.jsx';
 
-const isHostPage = () => window.location.pathname.replace(/\/+$/, '') === '/host';
+const path = () => window.location.pathname.replace(/\/+$/, '') || '/';
+const isHostPage = () => path() === '/host';
 
 export default function App() {
   const [config, setConfig] = useState(null);
@@ -34,6 +38,12 @@ export default function App() {
     );
   }
 
+  const p = path();
+  if (p === '/agenda') return <AgendaPage brand={config.brand} />;
+  if (p.startsWith('/aanmelden/')) return <RegisterPage brand={config.brand} id={p.split('/')[2]} />;
+  if (p.startsWith('/mijn/')) return <MyPage brand={config.brand} token={p.split('/')[2]} />;
+  if (p === '/beheer') return <AdminPage brand={config.brand} />;
+
   if (session?.isHost) return <HostSession session={session} brand={config.brand} onLeave={onLeave} />;
   if (session?.guestId) return <GuestSession guestId={session.guestId} brand={config.brand} onLeave={onLeave} />;
 
@@ -44,17 +54,6 @@ export default function App() {
   );
 }
 
-function Shell({ brand, children }) {
-  return (
-    <div className="center">
-      <div className="card">
-        {brand.logo ? <img className="logo" src={brand.logo} alt="" /> : null}
-        <h1 className="brand">{brand.name}</h1>
-        {children}
-      </div>
-    </div>
-  );
-}
 
 function HostLogin({ brand, onDone }) {
   const [name, setName] = useState(localStorage.getItem('hostName') || '');
@@ -87,7 +86,11 @@ function HostLogin({ brand, onDone }) {
 }
 
 function GuestJoin({ brand, onDone }) {
+  const regToken = new URLSearchParams(window.location.search).get('t') || '';
   const [name, setName] = useState(localStorage.getItem('guestName') || '');
+  useEffect(() => {
+    if (regToken) api('/api/registration/' + regToken).then((r) => setName(r.name)).catch(() => {});
+  }, [regToken]);
   const [guestId, setGuestId] = useState(sessionStorage.getItem('guestId'));
   const [status, setStatus] = useState(guestId ? 'waiting' : 'form');
   const [error, setError] = useState('');
@@ -125,7 +128,7 @@ function GuestJoin({ brand, onDone }) {
     e.preventDefault();
     setError('');
     try {
-      const r = await api('/api/join', { method: 'POST', body: { name } });
+      const r = await api('/api/join', { method: 'POST', body: { name, token: regToken } });
       localStorage.setItem('guestName', name);
       sessionStorage.setItem('guestId', r.id);
       setGuestId(r.id);
