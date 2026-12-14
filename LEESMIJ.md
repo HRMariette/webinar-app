@@ -62,7 +62,3 @@ Host-wachtwoord lokaal: `welkom`.
 
 Mails en betalen gaan aan zodra `BREVO_API_KEY`/`MAIL_FROM` en `MOLLIE_API_KEY` in `.env` staan.
 Gegevens staan in de map `data/` op de server (zit ook in de snapshot).
-
-## Oud lijstje
- bevestigings- en herinneringsmails (Brevo),
-betaalde tickets (Mollie/iDEAL), agenda, opname/terugkijken, bedankmail met opname, aanwezigheidsoverzicht.
