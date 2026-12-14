@@ -1,0 +1,26 @@
+import { chromium } from 'playwright-core';
+const URL='http://localhost:3000';
+const b = await chromium.launch({ executablePath:'/usr/bin/google-chrome', args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-sandbox']});
+const ctx = () => b.newContext({permissions:['camera','microphone']});
+const H=await (await ctx()).newPage(), G=await (await ctx()).newPage(), G2=await (await ctx()).newPage();
+for (const [n,p] of [['H',H],['G',G],['G2',G2]]) p.on('console', m => { if (m.type()==='error') console.log(n, m.text().slice(0,150)); });
+await H.goto(URL+'/host'); await H.fill('input[placeholder="Jouw naam"]','M'); await H.fill('input[type=password]','welkom'); await H.click('text=Start webinar');
+await H.waitForSelector('text=aanwezig');
+await H.click('.tabs button:has-text("Wachtkamer")'); await H.click('text=Wachtkamer aan');
+for (const [p,n] of [[G,'Anna'],[G2,'Bert']]) { await p.goto(URL); await p.fill('input[placeholder="Jouw naam"]',n); await p.click('text=Deelnemen'); await p.waitForSelector('text=aanwezig'); }
+await G.waitForTimeout(2000);
+await H.click('.controls button:has-text("Camera")');
+await G.click('.controls button:has-text("Camera")');
+await H.waitForTimeout(4000);
+const tiles = async p => p.evaluate(()=>[...document.querySelectorAll('.lk-participant-tile')].map(t=>(t.querySelector('.lk-participant-name')?.textContent||'?')+':'+(t.querySelector('video')?.videoWidth||0)));
+console.log('host ziet:', await tiles(H));
+console.log('Anna ziet:', await tiles(G));
+console.log('Bert ziet:', await tiles(G2));
+await H.click('.tabs button:has-text("Deelnemers")'); await H.click('.person:has-text("Anna") >> text=Geef het woord');
+await G.waitForSelector('text=Je hebt het woord'); await H.waitForTimeout(4000);
+console.log('na woord geven, Bert ziet:', await tiles(G2));
+await H.click('.person:has-text("Anna") >> text=Woord terugnemen'); await H.waitForTimeout(4000);
+console.log('na terugnemen, Bert ziet:', await tiles(G2), '| host ziet:', await tiles(H));
+await G.click('text=Achtergrond'); await G.waitForTimeout(1000); console.log('imgs', await G.evaluate(()=>[...document.querySelectorAll('.bg-option img')].map(i=>i.naturalWidth+'/'+getComputedStyle(i).display+'/'+i.getBoundingClientRect().width))); await G.screenshot({path:'/tmp/anna.png'});
+await H.screenshot({path:'/tmp/host3.png'});
+await b.close();

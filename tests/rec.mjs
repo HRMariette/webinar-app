@@ -1,0 +1,14 @@
+import { chromium } from 'playwright-core';
+const b = await chromium.launch({ executablePath:'/usr/bin/google-chrome', args:['--use-fake-ui-for-media-stream','--use-fake-device-for-media-stream','--no-sandbox','--auto-accept-this-tab-capture','--auto-select-tab-capture-source-by-title=Mijn Webinar']});
+const c = await b.newContext({permissions:['camera','microphone'], acceptDownloads:true});
+const H = await c.newPage();
+H.on('console', m => { if (m.type()==='error') console.log('ERR', m.text().slice(0,200)); });
+await H.goto('http://localhost:3000/host'); await H.fill('input[placeholder="Jouw naam"]','M'); await H.fill('input[type=password]','welkom'); await H.click('text=Start webinar');
+await H.waitForSelector('text=aanwezig'); await H.click('.controls button:has-text("Microfoon")'); await H.click('.controls button:has-text("Camera")');
+await H.click('text=Opnemen');
+await H.waitForSelector('text=Stop opname', { timeout: 10000 }); console.log('✓ opname gestart; badge:', await H.locator('.badge.rec').count());
+await H.waitForTimeout(5000);
+const [dl] = await Promise.all([H.waitForEvent('download'), H.click('text=Stop opname')]);
+const path = '/tmp/' + dl.suggestedFilename(); await dl.saveAs(path);
+console.log('✓ bestand', dl.suggestedFilename());
+await b.close();

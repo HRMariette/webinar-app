@@ -8,7 +8,6 @@ import {
   CarouselLayout,
   ParticipantTile,
   TrackToggle,
-  DisconnectButton,
   MediaDeviceMenu,
   ConnectionStateToast,
   useTracks,
@@ -17,9 +16,12 @@ import {
   useLocalParticipantPermissions,
   useConnectionState,
 } from '@livekit/components-react';
-import { Track } from 'livekit-client';
+import { DisconnectReason, Track } from 'livekit-client';
 import { api } from './api.js';
-import { useWebinarData } from './useWebinarData.js';
+import { HOST, useWebinarData } from './useWebinarData.js';
+import { PollsPanel } from './Polls.jsx';
+import { BreakoutPanel } from './Breakout.jsx';
+import Recorder from './Recorder.jsx';
 import BackgroundMenu from './BackgroundMenu.jsx';
 
 // Iemand "heeft het woord" als hij zijn microfoon mag gebruiken (2 = microfoon)
@@ -27,7 +29,7 @@ const MIC = 2;
 export const isSpeaker = (p) =>
   p.identity === 'host' || !!p.permissions?.canPublishSources?.includes(MIC);
 
-export default function Room({ token, livekitUrl, isHost, hostKey, brand, onLeave }) {
+export default function Room({ token, livekitUrl, role, hostKey, brand, breakout, onVisit, onLeave }) {
   return (
     <LiveKitRoom
       serverUrl={livekitUrl}
@@ -35,67 +37,96 @@ export default function Room({ token, livekitUrl, isHost, hostKey, brand, onLeav
       connect
       audio={false}
       video={false}
-      onDisconnected={onLeave}
+      onDisconnected={(reason) => {
+        // Zelf weggaan of wisselen van zaal is geen "verlaten"; verwijderd worden wel
+        if (reason !== DisconnectReason.CLIENT_INITIATED) onLeave();
+      }}
       data-lk-theme="default"
       className="room"
     >
-      <Inner isHost={isHost} hostKey={hostKey} brand={brand} />
+      <Inner role={role} hostKey={hostKey} brand={brand} breakout={breakout} onVisit={onVisit} onLeave={onLeave} />
       <RoomAudioRenderer />
       <ConnectionStateToast />
     </LiveKitRoom>
   );
 }
 
-function Inner({ isHost, hostKey, brand }) {
+function Inner({ role, hostKey, brand, breakout, onVisit, onLeave }) {
   const room = useRoomContext();
-  const data = useWebinarData(room, isHost);
+  const inBreakout = !!breakout;
+  const data = useWebinarData(room, role, { breakout: inBreakout });
+  const isHost = role === 'host' && !inBreakout;
+  const isMod = !inBreakout && (role === 'host' || (role === 'cohost' && data.amCohost));
   const participants = useParticipants();
   const perms = useLocalParticipantPermissions();
-  const canSpeak = isHost || !!perms?.canPublishSources?.includes(MIC);
+  const canSpeak = role === 'host' || !!perms?.canPublishSources?.includes(MIC);
 
-  // Camerabeeld van een deelnemer is alleen zichtbaar voor de host,
+  // Camerabeeld van een deelnemer is alleen zichtbaar voor host en co-hosts,
   // tenzij de deelnemer het woord heeft: dan ziet iedereen hem.
   const connState = useConnectionState();
+  const cohostKey = data.cohosts.join(',');
   useEffect(() => {
-    if (isHost || connState !== 'connected') return;
+    if (role === 'host' || connState !== 'connected') return;
     const lp = room.localParticipant;
-    if (canSpeak) lp.setTrackSubscriptionPermissions(true);
-    else lp.setTrackSubscriptionPermissions(false, [{ participantIdentity: 'host', allowAll: true }]);
-  }, [room, isHost, canSpeak, connState]);
+    if (canSpeak || inBreakout) lp.setTrackSubscriptionPermissions(true);
+    else
+      lp.setTrackSubscriptionPermissions(
+        false,
+        [HOST, ...cohostKey.split(',').filter(Boolean)].map((id) => ({ participantIdentity: id, allowAll: true })),
+      );
+  }, [room, role, canSpeak, connState, inBreakout, cohostKey]);
+
   const [tab, setTab] = useState('chat');
   const [waitingCount, setWaitingCount] = useState(0);
-
   const callHost = (path, body) => api(path, { method: 'POST', body, hostKey });
 
-  // Als je het woord kwijtraakt, je hand niet meer tonen
+  // Als je het woord krijgt, je hand niet meer tonen
   const prevSpeak = useRef(canSpeak);
   useEffect(() => {
-    if (!isHost && canSpeak && !prevSpeak.current && data.myHandUp) data.setHand(false);
+    if (!isMod && canSpeak && !prevSpeak.current && data.myHandUp) data.setHand(false);
     prevSpeak.current = canSpeak;
-  }, [canSpeak, isHost, data]);
+  }, [canSpeak, isMod, data]);
 
-  const tabs = [
-    ['chat', `Chat${data.unread && tab !== 'chat' ? ` (${data.unread})` : ''}`],
-    ['qa', `Vragen (${data.questions.filter((q) => !q.answered).length})`],
-    ...(isHost
-      ? [
-          ['people', `Deelnemers (${participants.length})${data.hands.length ? ` ✋${data.hands.length}` : ''}`],
-          ['waiting', `Wachtkamer${waitingCount ? ` (${waitingCount})` : ''}`],
-        ]
-      : []),
-  ];
+  // Nieuwe peiling? Deelnemers krijgen hem meteen te zien
+  const openPolls = data.polls.filter((p) => p.status === 'open').map((p) => p.id).join(',');
+  const seenPolls = useRef('');
+  useEffect(() => {
+    if (!isMod && openPolls && openPolls !== seenPolls.current) setTab('polls');
+    seenPolls.current = openPolls;
+  }, [openPolls, isMod]);
+
+  const visiblePolls = data.polls.filter((p) => isMod || p.status !== 'draft');
+  const tabs = inBreakout
+    ? [['chat', 'Groepschat']]
+    : [
+        ['chat', `Chat${data.unread && tab !== 'chat' ? ` (${data.unread})` : ''}`],
+        ['qa', `Vragen (${data.questions.filter((q) => !q.answered).length})`],
+        ...(isMod || visiblePolls.length ? [['polls', `Peilingen${openPolls ? ' •' : ''}`]] : []),
+        ...(isMod
+          ? [
+              ['people', `Deelnemers (${participants.length})${data.hands.length ? ` ✋${data.hands.length}` : ''}`],
+              ['waiting', `Wachtkamer${waitingCount ? ` (${waitingCount})` : ''}`],
+              ['breakout', 'Groepen'],
+            ]
+          : []),
+      ];
+
+  const roleBadge = role === 'host' ? 'Host' : data.amCohost ? 'Co-host' : null;
 
   return (
     <div className="layout">
       <header className="topbar">
         <span className="brand-name">{brand.name}</span>
         <span className="muted">{participants.length} aanwezig</span>
-        {isHost && <span className="badge">Host</span>}
-        {!isHost && canSpeak && <span className="badge live">Je hebt het woord</span>}
+        {roleBadge && <span className="badge">{roleBadge}</span>}
+        {!roleBadge && canSpeak && !inBreakout && <span className="badge live">Je hebt het woord</span>}
+        {data.recording && !inBreakout && <span className="badge rec">● Opname loopt</span>}
       </header>
 
+      {inBreakout && <BreakoutBanner breakout={breakout} onBack={breakout.visiting ? () => onVisit(null) : null} />}
+
       <main className="stage">
-        <Stage isHost={isHost} />
+        <Stage isMod={isMod || role === 'host'} breakout={inBreakout} />
       </main>
 
       <aside className="side">
@@ -111,17 +142,27 @@ function Inner({ isHost, hostKey, brand }) {
           ))}
         </nav>
         <div className="panel">
-          {tab === 'chat' && <ChatPanel data={data} isHost={isHost} />}
-          {tab === 'qa' && <QAPanel data={data} isHost={isHost} me={room.localParticipant.identity} />}
-          {isHost && (
-            <div style={{ display: tab === 'people' ? 'block' : 'none' }}>
-              <PeoplePanel data={data} participants={participants} callHost={callHost} />
-            </div>
-          )}
-          {isHost && (
-            <div style={{ display: tab === 'waiting' ? 'block' : 'none' }}>
-              <WaitingPanel hostKey={hostKey} callHost={callHost} onCount={setWaitingCount} />
-            </div>
+          {tab === 'chat' && <ChatPanel data={data} isMod={isMod} breakout={inBreakout} />}
+          {tab === 'qa' && !inBreakout && <QAPanel data={data} isMod={isMod} me={room.localParticipant.identity} />}
+          {tab === 'polls' && !inBreakout && <PollsPanel data={data} isMod={isMod} />}
+          {isMod && (
+            <>
+              <div style={{ display: tab === 'people' ? 'block' : 'none' }}>
+                <PeoplePanel data={data} participants={participants} callHost={callHost} isHost={isHost} />
+              </div>
+              <div style={{ display: tab === 'waiting' ? 'block' : 'none' }}>
+                <WaitingPanel hostKey={hostKey} callHost={callHost} onCount={setWaitingCount} />
+              </div>
+              {tab === 'breakout' && (
+                <BreakoutPanel
+                  hostKey={hostKey}
+                  callHost={callHost}
+                  participants={participants}
+                  cohosts={data.cohosts}
+                  onVisit={onVisit}
+                />
+              )}
+            </>
           )}
         </div>
       </aside>
@@ -143,30 +184,49 @@ function Inner({ isHost, hostKey, brand }) {
         </div>
         <BackgroundMenu />
         {canSpeak && <TrackToggle source={Track.Source.ScreenShare}>Scherm delen</TrackToggle>}
-        {!isHost && !canSpeak && (
+        {!isMod && !canSpeak && !inBreakout && (
           <button className={data.myHandUp ? 'hand up' : 'hand'} onClick={() => data.setHand(!data.myHandUp)}>
             {data.myHandUp ? '✋ Hand laten zakken' : '✋ Hand opsteken'}
           </button>
         )}
+        {isHost && <Recorder onChange={data.host.setRecording} />}
         <MediaDeviceMenu kind="audiooutput" title="Kies je luidspreker of koptelefoon">🔊 Geluid via</MediaDeviceMenu>
         <StartAudio label="Klik om geluid aan te zetten" />
-        <DisconnectButton>{isHost ? 'Webinar verlaten' : 'Verlaten'}</DisconnectButton>
+        <button className="lk-button leave" onClick={onLeave}>{role === 'host' ? 'Webinar verlaten' : 'Verlaten'}</button>
       </footer>
     </div>
   );
 }
 
+function BreakoutBanner({ breakout, onBack }) {
+  const [, tick] = useState(0);
+  useEffect(() => {
+    const t = setInterval(() => tick((n) => n + 1), 1000);
+    return () => clearInterval(t);
+  }, []);
+  const left = breakout.endsAt ? Math.max(0, Math.round((breakout.endsAt - Date.now()) / 1000)) : null;
+  return (
+    <div className="breakout-banner">
+      <b>Je zit in {breakout.label}</b>
+      {left !== null && <span> · nog {Math.floor(left / 60)}:{String(left % 60).padStart(2, '0')}</span>}
+      {breakout.message?.text && <span className="bo-msg">📣 {breakout.message.text}</span>}
+      {onBack && <button onClick={onBack}>Terug naar hoofdzaal</button>}
+    </div>
+  );
+}
+
 // ---------- beeld ----------
-function Stage({ isHost }) {
+function Stage({ isMod, breakout }) {
   const all = useTracks(
     [
-      { source: Track.Source.Camera, withPlaceholder: false },
+      // In een groepje zie je iedereen, ook zonder camera
+      { source: Track.Source.Camera, withPlaceholder: !!breakout },
       { source: Track.Source.ScreenShare, withPlaceholder: false },
     ],
     { onlySubscribed: false },
   );
   // Host ziet iedereen; deelnemers zien de host, sprekers en zichzelf
-  const tracks = isHost ? all : all.filter((t) => isSpeaker(t.participant) || t.participant.isLocal);
+  const tracks = isMod ? all : all.filter((t) => isSpeaker(t.participant) || t.participant.isLocal);
   const screen = tracks.find((t) => t.source === Track.Source.ScreenShare);
   const cams = tracks.filter((t) => t.source === Track.Source.Camera);
 
@@ -193,7 +253,7 @@ function Stage({ isHost }) {
 }
 
 // ---------- chat ----------
-function ChatPanel({ data, isHost }) {
+function ChatPanel({ data, isMod, breakout }) {
   const [text, setText] = useState('');
   const [replyTo, setReplyTo] = useState(null);
   const listRef = useRef(null);
@@ -210,7 +270,7 @@ function ChatPanel({ data, isHost }) {
 
   return (
     <div className="chat">
-      {isHost ? (
+      {breakout ? null : isMod ? (
         <div className="mode">
           <span>Chat-stand:</span>
           <label>
@@ -229,11 +289,11 @@ function ChatPanel({ data, isHost }) {
       <div className="messages" ref={listRef}>
         {data.chat.length === 0 && <p className="muted">Nog geen berichten.</p>}
         {data.chat.map((m) => (
-          <div key={m.id} className={'msg' + (m.from === 'host' ? ' from-host' : '')}>
+          <div key={m.id} className={'msg' + (m.from === HOST || m.cohost ? ' from-host' : '')}>
             <div className="meta">
               <b>{m.name}</b>
               {!m.public && <span className="private">{m.to ? `privé aan ${m.toName || 'jou'}` : 'privé'}</span>}
-              {isHost && m.from !== 'host' && (
+              {isMod && m.from !== HOST && !m.cohost && !data.cohosts.includes(m.from) && (
                 <button className="link" onClick={() => setReplyTo({ identity: m.from, name: m.name })}>
                   privé antwoorden
                 </button>
@@ -254,7 +314,7 @@ function ChatPanel({ data, isHost }) {
         <input
           value={text}
           onChange={(e) => setText(e.target.value)}
-          placeholder={isHost ? (replyTo ? 'Privébericht…' : 'Bericht aan iedereen…') : 'Typ een bericht…'}
+          placeholder={isMod ? (replyTo ? 'Privébericht…' : 'Bericht aan iedereen…') : 'Typ een bericht…'}
         />
         <button type="submit">Stuur</button>
       </form>
@@ -263,7 +323,7 @@ function ChatPanel({ data, isHost }) {
 }
 
 // ---------- vragen ----------
-function QAPanel({ data, isHost, me }) {
+function QAPanel({ data, isMod, me }) {
   const [text, setText] = useState('');
   const sorted = useMemo(
     () => [...data.questions].sort((a, b) => a.answered - b.answered || b.votes.length - a.votes.length || a.ts - b.ts),
@@ -272,7 +332,7 @@ function QAPanel({ data, isHost, me }) {
 
   return (
     <div className="qa">
-      {!isHost && (
+      {!isMod && (
         <form
           onSubmit={(e) => { e.preventDefault(); data.ask(text); setText(''); }}
           className="composer"
@@ -288,7 +348,7 @@ function QAPanel({ data, isHost, me }) {
           <div key={q.id} className={'question' + (q.answered ? ' answered' : '')}>
             <button
               className={'vote' + (voted ? ' voted' : '')}
-              disabled={isHost || q.from === me}
+              disabled={isMod || q.from === me}
               onClick={() => data.vote(q.id)}
               title="Ik wil dit ook weten"
             >
@@ -300,7 +360,7 @@ function QAPanel({ data, isHost, me }) {
                 {q.name}
                 {q.answered && ' · beantwoord'}
               </div>
-              {isHost && (
+              {isMod && (
                 <div className="actions">
                   <button className="link" onClick={() => data.host.markAnswered(q.id)}>
                     {q.answered ? 'Terug naar open' : 'Markeer beantwoord'}
@@ -316,29 +376,38 @@ function QAPanel({ data, isHost, me }) {
   );
 }
 
-// ---------- deelnemers (host) ----------
-function PeoplePanel({ data, participants, callHost }) {
+// ---------- deelnemers (host en co-host) ----------
+function PeoplePanel({ data, participants, callHost, isHost }) {
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
 
-  async function floor(p, allow) {
-    setBusy(p.identity);
+  async function run(identity, fn) {
+    setBusy(identity);
     setError('');
-    try {
-      await callHost('/api/host/floor', { identity: p.identity, allow });
-      if (allow) data.host.lowerHand(p.identity);
-    } catch (e) {
-      setError(e.message);
-    }
+    try { await fn(); } catch (e) { setError(e.message); }
     setBusy('');
   }
+
+  const floor = (p, allow) =>
+    run(p.identity, async () => {
+      await callHost('/api/host/floor', { identity: p.identity, allow });
+      if (allow) data.host.lowerHand(p.identity);
+    });
+
+  const cohost = (p, allow) =>
+    run(p.identity, async () => {
+      if (allow && !window.confirm(`${p.name} co-host maken? Die kan dan alles wat jij kunt, behalve opnemen en co-hosts aanwijzen.`)) return;
+      await callHost('/api/host/cohost', { identity: p.identity, allow });
+      data.host.setCohost(p.identity, allow);
+      if (allow) data.host.lowerHand(p.identity);
+    });
 
   async function remove(p) {
     if (!window.confirm(`${p.name || p.identity} uit het webinar verwijderen?`)) return;
     await callHost('/api/host/remove', { identity: p.identity }).catch((e) => setError(e.message));
   }
 
-  const others = participants.filter((p) => p.identity !== 'host');
+  const others = participants.filter((p) => p.identity !== HOST && !p.isLocal);
   const handIds = new Set(data.hands.map((h) => h.identity));
   const ordered = [
     ...data.hands.map((h) => others.find((p) => p.identity === h.identity)).filter(Boolean),
@@ -350,24 +419,31 @@ function PeoplePanel({ data, participants, callHost }) {
       {error && <p className="error">{error}</p>}
       {ordered.length === 0 && <p className="muted">Nog niemand binnen.</p>}
       {ordered.map((p) => {
+        const isCo = data.cohosts.includes(p.identity);
         const speaking = isSpeaker(p);
         return (
           <div key={p.identity} className="person">
             <span>
               {handIds.has(p.identity) && '✋ '}
               {p.name || p.identity}
-              {speaking && <span className="badge live small">spreekt</span>}
+              {isCo ? <span className="badge small">co-host</span> : speaking && <span className="badge live small">spreekt</span>}
             </span>
             <span className="actions">
-              {speaking ? (
-                <button disabled={busy === p.identity} onClick={() => floor(p, false)}>Woord terugnemen</button>
-              ) : (
-                <button disabled={busy === p.identity} onClick={() => floor(p, true)}>Geef het woord</button>
+              {!isCo &&
+                (speaking ? (
+                  <button disabled={busy === p.identity} onClick={() => floor(p, false)}>Woord terugnemen</button>
+                ) : (
+                  <button disabled={busy === p.identity} onClick={() => floor(p, true)}>Geef het woord</button>
+                ))}
+              {isHost && (
+                <button className="link" disabled={busy === p.identity} onClick={() => cohost(p, !isCo)}>
+                  {isCo ? 'geen co-host meer' : 'maak co-host'}
+                </button>
               )}
               {handIds.has(p.identity) && !speaking && (
                 <button className="link" onClick={() => data.host.lowerHand(p.identity)}>hand omlaag</button>
               )}
-              <button className="link danger" onClick={() => remove(p)}>verwijder</button>
+              {!isCo && <button className="link danger" onClick={() => remove(p)}>verwijder</button>}
             </span>
           </div>
         );

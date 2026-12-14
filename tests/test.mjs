@@ -4,7 +4,7 @@ const browser = await chromium.launch({ executablePath: '/usr/bin/google-chrome'
 const ctxH = await browser.newContext({ permissions: ['camera', 'microphone'] });
 const ctxG = await browser.newContext();
 const H = await ctxH.newPage(); const G = await ctxG.newPage();
-for (const [n,p] of [['HOST',H],['GAST',G]]) p.on('console', m => { if (m.type()==='error'||m.type()==='warning'||m.text().startsWith('[wb]')) console.log(n, 'console:', m.text().slice(0,200)); });
+for (const [n,p] of [['HOST',H],['GAST',G]]) p.on('console', m => { if (m.type()==='error') console.log(n, 'console:', m.text().slice(0,200)); });
 const step = (s) => console.log('✓', s);
 
 await H.goto(URL + '/host');

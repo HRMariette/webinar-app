@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { api } from './api.js';
 import Room from './Room.jsx';
 
@@ -6,8 +6,13 @@ const isHostPage = () => window.location.pathname.replace(/\/+$/, '') === '/host
 
 export default function App() {
   const [config, setConfig] = useState(null);
-  const [session, setSession] = useState(null); // { token, livekitUrl, isHost, hostKey }
+  // host: { isHost, hostKey, token, livekitUrl, name }  |  deelnemer: { guestId }
+  const [session, setSession] = useState(null);
   const [left, setLeft] = useState(false);
+  const onLeave = useCallback(() => {
+    sessionStorage.removeItem('guestId');
+    setLeft(true);
+  }, []);
 
   useEffect(() => {
     api('/api/config').then((c) => {
@@ -29,18 +34,8 @@ export default function App() {
     );
   }
 
-  if (session) {
-    return (
-      <Room
-        {...session}
-        brand={config.brand}
-        onLeave={() => {
-          sessionStorage.removeItem('guestId');
-          setLeft(true);
-        }}
-      />
-    );
-  }
+  if (session?.isHost) return <HostSession session={session} brand={config.brand} onLeave={onLeave} />;
+  if (session?.guestId) return <GuestSession guestId={session.guestId} brand={config.brand} onLeave={onLeave} />;
 
   return isHostPage() ? (
     <HostLogin brand={config.brand} onDone={setSession} />
@@ -72,7 +67,7 @@ function HostLogin({ brand, onDone }) {
     try {
       const r = await api('/api/host/login', { method: 'POST', body: { name, password } });
       localStorage.setItem('hostName', name);
-      onDone({ token: r.token, livekitUrl: r.livekitUrl, isHost: true, hostKey: r.hostKey });
+      onDone({ token: r.token, livekitUrl: r.livekitUrl, isHost: true, hostKey: r.hostKey, name: r.name });
     } catch (err) {
       setError(err.message);
     }
@@ -105,7 +100,7 @@ function GuestJoin({ brand, onDone }) {
         const r = await api('/api/join/' + guestId);
         if (stop) return;
         if (r.status === 'admitted') {
-          onDone({ token: r.token, livekitUrl: r.livekitUrl, isHost: false });
+          onDone({ guestId });
           return;
         }
         if (r.status === 'denied') {
@@ -166,5 +161,73 @@ function GuestJoin({ brand, onDone }) {
         {error && <p className="error">{error}</p>}
       </form>
     </Shell>
+  );
+}
+
+// Host: hoofdzaal, of even op bezoek in een breakout room
+function HostSession({ session, brand, onLeave }) {
+  const [current, setCurrent] = useState({ room: 'main', label: null, token: session.token });
+
+  async function visit(index) {
+    const r = await api('/api/host/breakout/visit', {
+      method: 'POST',
+      body: { index, name: session.name },
+      hostKey: session.hostKey,
+    });
+    setCurrent({ room: r.room, label: r.label, token: index == null ? session.token : r.token });
+  }
+
+  return (
+    <Room
+      key={current.room}
+      token={current.token}
+      livekitUrl={session.livekitUrl}
+      role="host"
+      hostKey={session.hostKey}
+      brand={brand}
+      breakout={current.label ? { label: current.label, visiting: true } : null}
+      onVisit={visit}
+      onLeave={onLeave}
+    />
+  );
+}
+
+// Deelnemer: vraagt regelmatig op in welke zaal hij hoort (hoofdzaal of groep)
+function GuestSession({ guestId, brand, onLeave }) {
+  const [info, setInfo] = useState(null);
+
+  useEffect(() => {
+    let stop = false;
+    let t;
+    async function poll() {
+      try {
+        const r = await api('/api/join/' + guestId);
+        if (stop) return;
+        if (r.status !== 'admitted') return onLeave();
+        setInfo((prev) =>
+          prev && prev.room === r.room && prev.token === r.token && prev.cohostKey === r.cohostKey &&
+          JSON.stringify(prev.breakout) === JSON.stringify(r.breakout)
+            ? prev
+            : r,
+        );
+      } catch { /* even geen verbinding: opnieuw proberen */ }
+      if (!stop) t = setTimeout(poll, 3000);
+    }
+    poll();
+    return () => { stop = true; clearTimeout(t); };
+  }, [guestId, onLeave]);
+
+  if (!info) return <div className="center">Verbinden…</div>;
+  return (
+    <Room
+      key={info.room + (info.cohostKey ? '-co' : '')}
+      token={info.token}
+      livekitUrl={info.livekitUrl}
+      role={info.cohostKey ? 'cohost' : 'guest'}
+      hostKey={info.cohostKey}
+      brand={brand}
+      breakout={info.breakout ? { ...info.breakout, label: info.roomLabel } : null}
+      onLeave={onLeave}
+    />
   );
 }

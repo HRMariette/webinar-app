@@ -27,37 +27,43 @@ const app = express();
 app.use(express.json({ limit: '20kb' }));
 
 // ---- staat in het geheugen (per webinar is dat genoeg) ----
-const hostSessions = new Set();
-const guests = new Map(); // id -> { id, name, status, token, at }
+const hostSessions = new Map(); // sleutel -> { role: 'host' | 'cohost', identity }
+const guests = new Map(); // id -> { id, name, status, at }
+const cohosts = new Set(); // identities van co-hosts
 let waitingRoomOn = true;
+let breakout = null; // { rooms: [{ name, label, members: [] }], endsAt, message }
 
 const clean = (s, max = 60) => String(s ?? '').replace(/[\u0000-\u001f]/g, '').trim().slice(0, max);
+const ALL_SOURCES = [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO];
 
-async function makeToken({ identity, name, host }) {
+// level: 'host' (alles + beheer), 'speaker' (mag praten), 'guest' (alleen camera)
+async function makeToken({ identity, name, room = cfg.room, level = 'guest' }) {
   const at = new AccessToken(cfg.apiKey, cfg.apiSecret, {
     identity,
     name,
     ttl: '8h',
-    metadata: JSON.stringify({ role: host ? 'host' : 'guest' }),
+    metadata: JSON.stringify({ role: identity === 'host' ? 'host' : cohosts.has(identity) ? 'cohost' : 'guest' }),
   });
   at.addGrant({
-    room: cfg.room,
+    room,
     roomJoin: true,
-    roomAdmin: !!host,
+    roomAdmin: level === 'host',
     canSubscribe: true,
     canPublish: true,
-    // Deelnemers mogen alleen hun camera aanzetten; microfoon pas als ze het woord krijgen
-    canPublishSources: host ? undefined : [TrackSource.CAMERA],
+    canPublishSources: level === 'guest' ? [TrackSource.CAMERA] : ALL_SOURCES,
     canPublishData: true,
   });
   return at.toJwt();
 }
 
 function requireHost(req, res, next) {
-  const key = req.get('x-host-key');
-  if (!key || !hostSessions.has(key)) return res.status(401).json({ error: 'Niet ingelogd als host' });
+  const s = hostSessions.get(req.get('x-host-key') || '');
+  if (!s) return res.status(401).json({ error: 'Niet ingelogd als host' });
+  req.mod = s;
   next();
 }
+const requireMainHost = (req, res, next) =>
+  req.mod.role === 'host' ? next() : res.status(403).json({ error: 'Alleen de host kan dit' });
 
 app.get('/api/config', (_req, res) => res.json({ brand: cfg.brand, livekitUrl: cfg.livekitUrl }));
 
@@ -68,9 +74,9 @@ app.post('/api/host/login', async (req, res) => {
   const b = crypto.createHash('sha256').update(cfg.hostPassword).digest();
   if (!crypto.timingSafeEqual(a, b)) return res.status(401).json({ error: 'Onjuist wachtwoord' });
   const hostKey = crypto.randomBytes(24).toString('hex');
-  hostSessions.add(hostKey);
+  hostSessions.set(hostKey, { role: 'host', identity: 'host' });
   const name = clean(req.body?.name) || 'Host';
-  res.json({ hostKey, token: await makeToken({ identity: 'host', name, host: true }), livekitUrl: cfg.livekitUrl });
+  res.json({ hostKey, name, token: await makeToken({ identity: 'host', name, level: 'host' }), livekitUrl: cfg.livekitUrl });
 });
 
 app.get('/api/host/waiting', requireHost, (_req, res) => {
@@ -80,24 +86,15 @@ app.get('/api/host/waiting', requireHost, (_req, res) => {
   });
 });
 
-app.post('/api/host/waitingroom', requireHost, async (req, res) => {
+app.post('/api/host/waitingroom', requireHost, (req, res) => {
   waitingRoomOn = !!req.body?.enabled;
-  if (!waitingRoomOn) for (const g of guests.values()) if (g.status === 'waiting') await admit(g);
+  if (!waitingRoomOn) for (const g of guests.values()) if (g.status === 'waiting') g.status = 'admitted';
   res.json({ waitingRoomOn });
 });
 
-async function admit(g) {
-  g.token = await makeToken({ identity: g.id, name: g.name, host: false });
-  g.status = 'admitted';
-}
-
-app.post('/api/host/admit', requireHost, async (req, res) => {
-  const ids = req.body?.all
-    ? [...guests.values()].filter((g) => g.status === 'waiting').map((g) => g.id)
-    : [req.body?.id];
-  for (const id of ids) {
-    const g = guests.get(id);
-    if (g && g.status === 'waiting') await admit(g);
+app.post('/api/host/admit', requireHost, (req, res) => {
+  for (const g of guests.values()) {
+    if (g.status === 'waiting' && (req.body?.all || g.id === req.body?.id)) g.status = 'admitted';
   }
   res.json({ ok: true });
 });
@@ -108,53 +105,163 @@ app.post('/api/host/deny', requireHost, (req, res) => {
   res.json({ ok: true });
 });
 
-// Het woord geven of terugnemen: microfoon/camera aan- of uitzetten voor iemand.
+async function setPublish(identity, all) {
+  await rooms.updateParticipant(cfg.room, identity, undefined, {
+    canSubscribe: true,
+    canPublishData: true,
+    canPublish: true,
+    canPublishSources: all ? ALL_SOURCES : [TrackSource.CAMERA],
+  });
+}
+
+// Het woord geven of terugnemen: microfoon/scherm aan- of uitzetten voor iemand.
 app.post('/api/host/floor', requireHost, async (req, res) => {
   const identity = clean(req.body?.identity, 80);
-  const allow = !!req.body?.allow;
   try {
-    await rooms.updateParticipant(cfg.room, identity, undefined, {
-      canSubscribe: true,
-      canPublishData: true,
-      canPublish: true,
-      canPublishSources: allow
-        ? [TrackSource.MICROPHONE, TrackSource.CAMERA, TrackSource.SCREEN_SHARE, TrackSource.SCREEN_SHARE_AUDIO]
-        : [TrackSource.CAMERA],
-    });
+    await setPublish(identity, !!req.body?.allow || cohosts.has(identity));
     res.json({ ok: true });
   } catch (e) {
     res.status(400).json({ error: 'Kon rechten niet aanpassen: ' + e.message });
   }
 });
 
+// Co-host maken of terugzetten naar deelnemer
+app.post('/api/host/cohost', requireHost, requireMainHost, async (req, res) => {
+  const identity = clean(req.body?.identity, 80);
+  const allow = !!req.body?.allow;
+  if (!guests.has(identity)) return res.status(404).json({ error: 'Deelnemer niet gevonden' });
+  if (allow) cohosts.add(identity);
+  else {
+    cohosts.delete(identity);
+    for (const [k, s] of hostSessions) if (s.identity === identity) hostSessions.delete(k);
+  }
+  try {
+    await setPublish(identity, allow);
+  } catch { /* niet in de hoofdzaal: rechten gelden bij terugkomst */ }
+  res.json({ ok: true });
+});
+
 app.post('/api/host/remove', requireHost, async (req, res) => {
   const identity = clean(req.body?.identity, 80);
+  const g = guests.get(identity);
+  if (g) g.status = 'denied';
+  cohosts.delete(identity);
   try {
-    await rooms.removeParticipant(cfg.room, identity);
-    const g = guests.get(identity);
-    if (g) g.status = 'denied';
-    res.json({ ok: true });
-  } catch (e) {
-    res.status(400).json({ error: e.message });
-  }
+    await rooms.removeParticipant(currentRoomOf(identity), identity);
+  } catch { /* al weg */ }
+  res.json({ ok: true });
+});
+
+// ---- breakout rooms ----
+function checkBreakoutEnd() {
+  if (breakout?.endsAt && Date.now() > breakout.endsAt) breakout = null;
+}
+function currentRoomOf(identity) {
+  checkBreakoutEnd();
+  const r = breakout?.rooms.find((x) => x.members.includes(identity));
+  return r ? r.name : cfg.room;
+}
+const breakoutInfo = () => {
+  checkBreakoutEnd();
+  if (!breakout) return null;
+  return {
+    endsAt: breakout.endsAt,
+    message: breakout.message,
+    rooms: breakout.rooms.map((r) => ({
+      label: r.label,
+      members: r.members.map((id) => ({ identity: id, name: guests.get(id)?.name || id })),
+    })),
+  };
+};
+
+app.get('/api/host/breakout', requireHost, (_req, res) => res.json({ breakout: breakoutInfo() }));
+
+app.post('/api/host/breakout/start', requireHost, (req, res) => {
+  const list = Array.isArray(req.body?.rooms) ? req.body.rooms.slice(0, 50) : [];
+  const seen = new Set();
+  const roomsOut = list.map((r, i) => ({
+    name: `${cfg.room}-groep-${i + 1}`,
+    label: clean(r.label) || `Groep ${i + 1}`,
+    members: (Array.isArray(r.members) ? r.members : [])
+      .map((m) => clean(m, 80))
+      .filter((m) => guests.has(m) && !seen.has(m) && seen.add(m)),
+  }));
+  if (!roomsOut.some((r) => r.members.length)) return res.status(400).json({ error: 'Er zit nog niemand in een groep' });
+  const minutes = Number(req.body?.minutes) || 0;
+  breakout = { rooms: roomsOut, endsAt: minutes > 0 ? Date.now() + minutes * 60000 : null, message: null };
+  res.json({ breakout: breakoutInfo() });
+});
+
+app.post('/api/host/breakout/stop', requireHost, (_req, res) => {
+  breakout = null;
+  res.json({ ok: true });
+});
+
+app.post('/api/host/breakout/message', requireHost, (req, res) => {
+  if (breakout) breakout.message = { text: clean(req.body?.text, 300), ts: Date.now() };
+  res.json({ ok: true });
+});
+
+// Host of co-host stapt een groep binnen (index) of gaat terug naar de hoofdzaal (null)
+app.post('/api/host/breakout/visit', requireHost, async (req, res) => {
+  checkBreakoutEnd();
+  const i = req.body?.index;
+  const r = breakout && Number.isInteger(i) ? breakout.rooms[i] : null;
+  const identity = req.mod.identity;
+  const name = clean(req.body?.name) || (identity === 'host' ? 'Host' : guests.get(identity)?.name);
+  res.json({
+    room: r ? r.name : cfg.room,
+    label: r ? r.label : null,
+    token: await makeToken({ identity, name, room: r ? r.name : cfg.room, level: identity === 'host' || r ? 'host' : 'speaker' }),
+  });
 });
 
 // ---- deelnemers ----
-app.post('/api/join', async (req, res) => {
+app.post('/api/join', (req, res) => {
   const name = clean(req.body?.name);
   if (!name) return res.status(400).json({ error: 'Vul je naam in' });
   if (guests.size > 2000) return res.status(429).json({ error: 'Het webinar is vol' });
   const id = 'g-' + crypto.randomBytes(8).toString('hex');
-  const g = { id, name, status: 'waiting', token: null, at: Date.now() };
-  guests.set(id, g);
-  if (!waitingRoomOn) await admit(g);
+  guests.set(id, { id, name, status: waitingRoomOn ? 'waiting' : 'admitted', at: Date.now() });
   res.json({ id });
 });
 
-app.get('/api/join/:id', (req, res) => {
+// Deelnemers vragen hier regelmatig op: mag ik erin, in welke zaal zit ik, ben ik co-host?
+const tokenCache = new Map(); // id -> { key, token }
+app.get('/api/join/:id', async (req, res) => {
   const g = guests.get(req.params.id);
   if (!g) return res.status(404).json({ status: 'unknown' });
-  res.json({ status: g.status, token: g.status === 'admitted' ? g.token : undefined, livekitUrl: cfg.livekitUrl });
+  if (g.status !== 'admitted') return res.json({ status: g.status });
+
+  const room = currentRoomOf(g.id);
+  const isCo = cohosts.has(g.id);
+  const level = room !== cfg.room || isCo ? 'speaker' : 'guest';
+  const key = `${room}|${level}`;
+  let cached = tokenCache.get(g.id);
+  if (!cached || cached.key !== key) {
+    cached = { key, token: await makeToken({ identity: g.id, name: g.name, room, level }) };
+    tokenCache.set(g.id, cached);
+  }
+
+  let cohostKey;
+  if (isCo) {
+    cohostKey = [...hostSessions].find(([, s]) => s.identity === g.id)?.[0];
+    if (!cohostKey) {
+      cohostKey = crypto.randomBytes(24).toString('hex');
+      hostSessions.set(cohostKey, { role: 'cohost', identity: g.id });
+    }
+  }
+
+  const r = breakout?.rooms.find((x) => x.name === room);
+  res.json({
+    status: 'admitted',
+    room,
+    roomLabel: r?.label || null,
+    breakout: r ? { endsAt: breakout.endsAt, message: breakout.message } : null,
+    token: cached.token,
+    livekitUrl: cfg.livekitUrl,
+    cohostKey,
+  });
 });
 
 // ---- website ----
