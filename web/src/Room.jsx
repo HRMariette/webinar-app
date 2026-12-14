@@ -9,6 +9,7 @@ import {
   ParticipantTile,
   TrackToggle,
   DisconnectButton,
+  MediaDeviceMenu,
   ConnectionStateToast,
   useTracks,
   useParticipants,
@@ -111,8 +112,18 @@ function Inner({ isHost, hostKey, brand }) {
       <footer className="controls">
         {canSpeak && (
           <>
-            <TrackToggle source={Track.Source.Microphone}>Microfoon</TrackToggle>
-            <TrackToggle source={Track.Source.Camera}>Camera</TrackToggle>
+            <div className="lk-button-group">
+              <TrackToggle source={Track.Source.Microphone}>Microfoon</TrackToggle>
+              <div className="lk-button-group-menu">
+                <MediaDeviceMenu kind="audioinput" title="Kies je microfoon" />
+              </div>
+            </div>
+            <div className="lk-button-group">
+              <TrackToggle source={Track.Source.Camera}>Camera</TrackToggle>
+              <div className="lk-button-group-menu">
+                <MediaDeviceMenu kind="videoinput" title="Kies je camera" />
+              </div>
+            </div>
             <TrackToggle source={Track.Source.ScreenShare}>Scherm delen</TrackToggle>
           </>
         )}
@@ -121,6 +132,7 @@ function Inner({ isHost, hostKey, brand }) {
             {data.myHandUp ? '✋ Hand laten zakken' : '✋ Hand opsteken'}
           </button>
         )}
+        <MediaDeviceMenu kind="audiooutput" title="Kies je luidspreker of koptelefoon">🔊 Geluid via</MediaDeviceMenu>
         <StartAudio label="Klik om geluid aan te zetten" />
         <DisconnectButton>{isHost ? 'Webinar verlaten' : 'Verlaten'}</DisconnectButton>
       </footer>
