@@ -1,0 +1,40 @@
+# Alles wat op de server draait: de videoserver (LiveKit), de webinar-app
+# en Caddy (zorgt automatisch voor https/slotje).
+services:
+  livekit:
+    image: livekit/livekit-server:v1.14
+    command: --config /etc/livekit.yaml
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      LIVEKIT_KEYS: "${LIVEKIT_API_KEY}: ${LIVEKIT_API_SECRET}"
+    volumes:
+      - ./deploy/livekit.yaml:/etc/livekit.yaml:ro
+
+  app:
+    build: .
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      PORT: 3000
+      LIVEKIT_URL: wss://${DOMAIN}
+      LIVEKIT_API_URL: http://127.0.0.1:7880
+      LIVEKIT_API_KEY: ${LIVEKIT_API_KEY}
+      LIVEKIT_API_SECRET: ${LIVEKIT_API_SECRET}
+      HOST_PASSWORD: ${HOST_PASSWORD}
+      BRAND_NAME: ${BRAND_NAME}
+      BRAND_COLOR: ${BRAND_COLOR}
+      BRAND_LOGO: ${BRAND_LOGO}
+
+  caddy:
+    image: caddy:2
+    restart: unless-stopped
+    network_mode: host
+    environment:
+      DOMAIN: ${DOMAIN}
+    volumes:
+      - ./deploy/Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+
+volumes:
+  caddy_data:

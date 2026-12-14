@@ -1,0 +1,8 @@
+{$DOMAIN} {
+	# Video-verbinding naar LiveKit
+	@livekit path /rtc* /twirp/*
+	reverse_proxy @livekit 127.0.0.1:7880
+
+	# De rest: de webinar-app
+	reverse_proxy 127.0.0.1:3000
+}
